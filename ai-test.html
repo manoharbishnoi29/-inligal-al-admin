@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AI test</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #0a1412; color: #e6f1ee; }
+    h1 { font-size: 1.2rem; }
+    textarea { width: 100%; box-sizing: border-box; min-height: 70px; padding: 10px; border-radius: 10px; border: 1px solid #335; background: #101e1b; color: inherit; font-size: 1rem; }
+    button { margin: 10px 0; padding: 12px 18px; border: 0; border-radius: 10px; background: #2dbfae; color: #06201c; font-weight: 700; font-size: 1rem; }
+    pre { white-space: pre-wrap; word-break: break-word; background: #101e1b; padding: 12px; border-radius: 10px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <h1>AI test (admin only use)</h1>
+  <p>Pehle user site par login kar lo, phir yahan aao. Sawaal likho aur Run dabao.</p>
+  <textarea id="q">what is new in python 3.16</textarea>
+  <button id="go">Run test</button>
+  <pre id="out">Press "Run test".</pre>
+  <script type="module">
+    import { configured, app, db, fs } from './js/firebase.js';
+    import { retrieve } from './js/ai.js';
+    import { firebaseConfig } from './js/config.js';
+    import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+
+    const out = document.getElementById('out');
+    const log = (m) => { out.textContent += '\n' + m; };
+    const ok = (m) => log('✅ ' + m);
+    const bad = (m) => log('❌ ' + m);
+
+    document.getElementById('go').onclick = async () => {
+      out.textContent = 'Running…';
+      if (!configured) return bad('config.js mein Firebase keys nahi hain.');
+      ok('Firebase config mili (project: ' + firebaseConfig.projectId + ')');
+
+      const user = await new Promise((res) => { const u = onAuthStateChanged(getAuth(app), (x) => { u(); res(x); }); });
+      if (!user) return bad('Login nahi hai. Pehle user site par jaakar login karo (verified email), phir yahan aao.');
+      try { await user.reload(); await user.getIdToken(true); } catch {}
+      if (!user.emailVerified) return bad('Is account ka email verify nahi hua: ' + user.email);
+      ok('Login: ' + user.email + ' (verified)');
+
+      let cfg = null;
+      try {
+        const d = await fs.getDoc(fs.doc(db, 'settings', 'ai'));
+        cfg = d.exists() ? d.data() : null;
+      } catch (e) { return bad('settings/ai padh nahi paya: ' + e.message + '  -> Firestore rules publish kiye?'); }
+      if (!cfg) return bad('AI settings abhi save nahi hui. Admin > AI Learning > Settings mein box tick karke Save karo.');
+      log('   Settings: enabled=' + cfg.enabled + ', model=' + cfg.model + ', dailyLimit=' + cfg.dailyLimit);
+      if (!cfg.enabled) return bad('Settings mein "Let AI answer..." tick nahi hai ya Save nahi hua.');
+      ok('AI settings sahi hain');
+
+      const q = document.getElementById('q').value.trim();
+      let pieces = [];
+      try { pieces = await retrieve(fs, db, [q]); } catch (e) { return bad('Knowledge search fail: ' + e.message); }
+      if (!pieces.length) return bad('Is sawaal ke liye knowledge mein koi milta-julta piece nahi mila. Sawaal mein file ke asli shabd rakho (kam se kam 2).');
+      ok(pieces.length + ' knowledge pieces mile:');
+      pieces.forEach((p, i) => log('   [' + (i + 1) + '] ' + (p.pageTitle || p.sourceTitle) + ' - ' + String(p.text).slice(0, 70).replace(/\n/g, ' ') + '…'));
+
+      try {
+        log('Gemini ko request bhej raha hoon…');
+        const SDK = 'https://www.gstatic.com/firebasejs/11.10.0';
+        const [a, b] = await Promise.all([import(SDK + '/firebase-app.js'), import(SDK + '/firebase-ai.js')]);
+        ok('Firebase AI library load hui');
+        const ai = b.getAI(a.initializeApp(firebaseConfig, 'ai-test'), { backend: new b.GoogleAIBackend() });
+        const model = b.getGenerativeModel(ai, { model: cfg.model });
+        const r = await model.generateContent('Reply with exactly: OK');
+        ok('Gemini ne jawab diya: ' + r.response.text().slice(0, 80));
+      } catch (e) {
+        bad('Gemini error: ' + (e.code || '') + ' ' + (e.message || e));
+        log('   Matlab: ' + hint(String(e.message || e)));
+        return;
+      }
+      ok('Sab kuch theek hai. Ab user chat mein sawaal poochho.');
+    };
+
+    function hint(m) {
+      if (/not found|404|model/i.test(m)) return 'Model ka naam galat ya band ho gaya hai. Admin > Settings mein Firebase console ke hisaab se sahi model naam daalo.';
+      if (/403|permission|denied|API has not been used|disabled|not enabled/i.test(m)) return 'Firebase AI Logic / Gemini Developer API abhi enabled nahi hai. Firebase console > Build > AI Logic > Get started, aur "Gemini Developer API" chuno.';
+      if (/429|quota|exhausted|rate/i.test(m)) return 'Free limit khatam ho gayi. Thodi der baad try karo.';
+      if (/app.?check/i.test(m)) return 'App Check lagana pada hai. AI Logic > Settings mein App Check enforcement band rakho.';
+      return 'Upar likhe error ka screenshot bhej do.';
+    }
+  </script>
+</body>
+</html>
